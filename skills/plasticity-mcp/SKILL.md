@@ -153,6 +153,10 @@ How to keep to it:
   curve). That is how junction edges are picked after a union.
 - Profiles: round the corners of the curve first (`fillet` / `chamfer` with `vertexIds`, or
   every corner without ids), then extrude — cheaper than filleting the solid's edges.
+- **Look at the junction on the material before rounding it**: whether the groove is there at
+  all, whether the model stands proud of it, how the wall runs into its neighbour. A round often
+  fails because the wall was cut off where the real one bends into the next. When a fault stays
+  at the same point whatever the values, change the construction, not the values.
 - A seam between two flush bodies is not a bare edge; an outer rim is.
 - **An oversized fillet does not fail** — Plasticity silently gives another shape. Check the
   returned bounds and face count, and look at a screenshot.
@@ -189,6 +193,17 @@ How to keep to it:
 - **A `boolean` union of a floating (non-intersecting) tool is a silent no-op**
   ("Operation has no effect"), not an error. After any multi-step union verify the
   resulting `boundsMm` — a missing part shows up as a bounds that never grew.
+- **Align a scan before it is imported as a reference**: its axes and origin from the machined
+  bores and faces, which are true to hundredths, not from the cast skin. Take in a lighter copy
+  where the scan is heavy, check that the copy is still closed, and measure on the full one.
+- **No crease at a casting's parting level** (the user's rule): two drafted walls that lean both
+  ways are led smoothly through it, with one spline or arc in the section, even where the
+  material has an edge there - on a clean model the highlight breaks and reads as a fault. Do it
+  in the section, and say what it costs against the material.
+- **Keep surfaces from nearly coinciding before a `boolean`** (a precaution learned on another
+  kernel, not tried here): walls a few hundredths of a millimetre apart, or crossing at a
+  degree or so, are where unions fail. Let them cross at a clear angle, about 5 degrees, and
+  keep parallel faces at clearly different heights.
 - **Chamfering all edges of one box in a single call can fail with
   `PK_ERROR_unsuitable_topology` (1033)** even when geometrically fine. Fallback:
   chamfer in groups — long parallel edges first, then the rim loops — or edge-by-edge.
@@ -283,6 +298,10 @@ saddle grew from 130 to 164 mm between two sections).
   fails on large sets of edges where a round fillet works: blend fewer edges per call.
 - Fillet only edges that are really sharp: `measure_continuity`, then the edges G0 with an
   angle above about 5°. An edge that is already tangent cannot be filleted.
+- Neither `check_bodies` nor a distance to the reference sees ripples, folds and creases. Before
+  showing a free-form place look at it close for both: the highlight along the wall, and the run
+  of the face lines. One often hides what the other shows. After a union look for new sharp
+  edges along the seam.
 - Check every seam with `measure_continuity`: G1 means within 0.1°, G2 also matches curvature.
 - A body with `boundsApproximate: true` has spline faces whose bounds come from the control
   polygon. Check its size with a boolean (a difference with a box that gives "no effect"
@@ -372,6 +391,8 @@ Every command of Plasticity's modelling menu, by what it is for:
   inner parts through the body. `new_document` starts in X-ray, and `open_document` brings
   back the state the file was saved with. To look from any other side pass `direction`
   (model → camera, e.g. [1, 1, 1] from behind) instead of `view`.
+- When something does not come out, say so unasked after some ten minutes: what is refused and
+  what you try next. The user may know the way.
 - Undo only your own steps: the history may hold the user's work from before.
 - Edge and face ids keep their number across versions of a body; only the prefix before
   `e` / `f` changes. A fillet that trims an edge gives it a new number, so read the topology

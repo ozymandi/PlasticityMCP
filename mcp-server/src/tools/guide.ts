@@ -36,6 +36,7 @@ Rules
 - After every boolean, fillet or chamfer read the returned bounds and face count, then call check_bodies. An operation that succeeded can still give a wrong shape.
 - Look at the result after each stage: set_view, then screenshot, from at least two sides. Compare with the drawing and correct before going on.
 - Name the bodies (rename_body) and keep the parts of one assembly in a group.
+- When something does not come out, say so unasked after some ten minutes: what is refused and what you try next. The user may know the way.
 - Undo only your own steps.
 
 Before saying it is done
@@ -52,6 +53,9 @@ const TOPICS = {
 - extrude_profile does not consume the source curve: the Wire stays in the scene. Delete every helper curve at the end.
 - A default create_polygon (normal +Z) extrudes toward -Z. For an upward extrude pass normal [0, 0, -1]. Always check the returned bounds.
 - A boolean union with a tool that does not touch the target does nothing ("Operation has no effect") and is not an error. After several unions check that the bounds grew; a missing part shows as bounds that never grew.
+- Align a scan before it is imported as a reference: its axes and origin from the machined bores and faces, which are true to hundredths, not from the cast skin. Take in a lighter copy where the scan is heavy, check that the copy is still closed, and measure on the full one.
+- No crease at a casting's parting level: two drafted walls that lean both ways are led smoothly through it, with one spline or arc in the section, even where the material has an edge there - on a clean model the highlight breaks and reads as a fault. Do it in the section, and say what it costs against the material.
+- Keep surfaces from nearly coinciding before a boolean (a precaution learned on another kernel, not tried here): walls a few hundredths of a millimetre apart, or crossing at a degree or so, are where unions fail. Let them cross at about 5 degrees, and keep parallel faces at clearly different heights.
 - Chamfering all edges of a box in one call can fail (error 1033) on good geometry: chamfer in groups - long parallel edges first, then the rim loops - or edge by edge.
 - A chamfer over a long polygon rim (8-12 edges) with a large distance can give an invalid body without an error. Then chamfer that rim one edge at a time, long edges first, a smaller distance on short pieces, and run check_bodies after every chamfer batch on complex rims.
 - Parameter names: copy_bodies and move_bodies take delta (not offset); delete_bodies takes ids (not bodyIds); create_cylinder takes base (not position); move_bodies returns changed, not bodies.
@@ -85,6 +89,7 @@ Surfaces
 Edges and checks
 - fillet with shape "g2" for moulded edges (G2 seams); on many edges at once it can fail where a round fillet works - fewer edges per call.
 - Fillet only sharp edges: measure_continuity, keep the edges G0 with an angle above about 5°.
+- Neither check_bodies nor a distance to the reference sees ripples, folds and creases. Before showing a free-form place look at it close for both: the highlight along the wall, and the run of the face lines. One often hides what the other shows. After a union look for new sharp edges along the seam.
 - Check seams with measure_continuity. A body with boundsApproximate: true has spline faces - check its size with a boolean or set_section_view, not with the bounds.
 
 Recipes
@@ -149,6 +154,7 @@ Recipes
 - A closed loop of edges takes a chamfer. An open chain that refuses a chamfer often takes a fillet of the same size.
 - A fillet that is too large does not fail — it gives another shape. Check the bounds, the face count and a screenshot.
 - Cheaper than filleting a solid: round the corners of the profile curve first (fillet / chamfer on the curve), then extrude.
+- Look at the junction on the material before rounding it: whether the groove is there at all, whether the model stands proud of it, how the wall runs into its neighbour. A round often fails because the wall was cut off where the real one bends into the next. When a fault stays at the same point whatever the values, change the construction, not the values.
 - A seam between two flush bodies is not a sharp edge; an outer rim is.
 - If an edge cannot be treated, say which one and why.`,
 
