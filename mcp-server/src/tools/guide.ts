@@ -36,7 +36,6 @@ Rules
 - After every boolean, fillet or chamfer read the returned bounds and face count, then call check_bodies. An operation that succeeded can still give a wrong shape.
 - Look at the result after each stage: set_view, then screenshot, from at least two sides. Compare with the drawing and correct before going on.
 - Name the bodies (rename_body) and keep the parts of one assembly in a group.
-- When something does not come out, say so unasked after some ten minutes: what is refused and what you try next. The user may know the way.
 - Undo only your own steps.
 
 Before saying it is done
@@ -67,6 +66,7 @@ const TOPICS = {
 - A fillet wider than half of a narrow end face makes the body invalid without an error (13808). Run check_bodies after every fillet near a narrow end.
 - Closed control-polygon splines are often "ambiguous" when passed by id to loft_profiles, extrude_profile or revolve_profile: pass regionIds from list_regions instead. An old helper curve in the same plane also makes a call by id refuse - delete helper curves right after use.
 - imprint and project along a direction mark only the first surface hit. To mark both sides of a body, do it from each side.
+- When something does not come out, say so unasked after some ten minutes: what is refused and what you try next. The user may know the way.
 - undo steps back through deletes too. Count the steps before undoing.
 - Edge and face ids keep their number across versions of a body; only the prefix before e / f changes. A fillet that trims an edge gives it a new number: read the topology again after fillets.
 - set_view reports "camera did not reach the asked direction" while the user moves the viewport: retry later and do not trust a screenshot taken right after it.`,
