@@ -33,6 +33,25 @@ step of detailing.
    form — one half, `mirror_bodies`, union; a free form that branches or must flow
    tangentially into another — curves and patches (see "Free-form surfacing"). Boxes and
    cylinders are only for boxy and round parts.
+   **A forged, cast or moulded outline is made in 2D first** (learned on a mountain bike built
+   in SecondSurface): circles and strips united, hollows closed by an offset out and back,
+   corners by an offset in and back, sampled every 2 to 4 mm as the control points of ONE closed
+   spline (`create_spline` with `controlPoints: true`), and extruded - its rims are smooth loops
+   that round in one call. Boxes united with cylinders leave short edges where a flat meets a
+   round at a shallow angle. Two such outlines, plan and side, extruded through each other and
+   intersected give a forging with one edge loop.
+   **A part that comes twice is built once**, in its place, in a frame of its seat; the second
+   is `copy_bodies` and `move_bodies`, a mirrored one `mirror_bodies` and a move - no building
+   at the origin and no rotation worked out.
+   **A mechanism that swings in a leaning plane gets a frame of its own** (along the body, along
+   the pins, across) and its pose is chosen first; clearances to the neighbours are worked out
+   from their planes and radii before a body is built. A chain or a belt: work the path out
+   (tangent lines and arcs), walk the pins along it one pitch at a time, turn the sprockets
+   about their own axes until the pins fall into the gaps, and put the closing error into one
+   straight run.
+   **A seat left "ready for" a later part is checked against that part's envelope when the seat
+   is made**, not when the part is built: a rotor ran into a fork leg, and a caliper did not fit
+   between the stays, long after the seats were made.
    **Seating pass — one more iteration right after blocking (the user's rule).** A part that
    goes into another is not simply poked into it. Copy the inserted part, scale the copy up a
    little (`copy_bodies`, `scale_bodies` with the pivot on its axis, about 3–10 % so that the
@@ -59,6 +78,14 @@ step of detailing.
      comes out clean: let a part run a little into the one it joins, and do not round a rim
      that will end up buried in the junction (a rounded rim lying on a flat face gives a
      cusp that cannot be chamfered).
+   - **Precautions learned on another kernel (SecondSurface, a mountain bike), not tried
+     here.** A cut or a union does not cross a rim already rounded or bevelled: unite the parts
+     sharp, make every cut and hole, then treat the rims. No face of one part level with or
+     tangent to a face of another; a boss goes through the far face and stands proud, or ends
+     well inside - never a millimetre or two short of it. A junction runs inside one face of the
+     part it lands on, not across a border between two (a cone meeting a cylinder, a step). The
+     part landed on is clearly larger than what lands on it, about twice as wide: a tube as wide
+     as its neighbour leaves it almost tangent, in a crevice no round fills.
 
 4. **Fine detail — the very last.** Only when the forms, the edges and the merge pass are
    done:
@@ -97,6 +124,14 @@ step of detailing.
    - **An inlay in a groove** (a light strip, a trim line): `imprint` the outline, make the
      groove with `extrude_faces` minus the depth, `thicken` the groove floor into the inlay
      and scale it down a little for a shadow gap.
+   - **A sprocket or a toothed ring is one outline**: a closed polyline with a corner under
+     every gap and two at every tip, the gap corners rounded on the curve (`fillet` with
+     `vertexIds`) to the seat's radius, extruded - not a blank with one gap cutter arrayed round
+     it and thirty-two booleans.
+   - **Cut-outs of a thin shell** (a cage, a guard): cutters that are sectors - a rectangle
+     turned through part of a circle with `revolve_profile` - leave cut faces square to the
+     wall, where an outline extruded across leaves knife edges. Round the plan corners (the
+     short radial edges) first, then the rims. Not tried here.
    - **Screws** and other small hardware.
    - **Threads** (sockets, bushings, screw-in rings): a helix from `create_spiral`, a small
      thread profile swept along it with `sweep_profile`, then `boolean` into the part. Give
@@ -168,6 +203,12 @@ How to keep to it:
 - **When information is missing, look it up on the internet** instead of guessing: real
   dimensions, how the object is actually shaped, views the given drawing does not show
   (side, back), details too small to read. Photos and spec sheets of the real object count.
+- **Where the material itself is crude or wrong** (a dropout as a square plate, stays through
+  the tyre, legs too close for the hub), ask the user whether it is repeated. If not, the
+  material gives the layout, real sizes come from the standards and the makers, and the brief
+  says of each such place which one it follows.
+- **A drawing sheet at 1:1 is read best as crops drawn with a millimetre grid in the model's
+  coordinates.** Find the origin by one known size and check it by two more.
 - **Before building, give the user a brief** and wait for the go-ahead. The brief says: what
   will be built and in which order; which dimensions come from the user's material, which
   from research (with the source) and which are still estimates; the bodies and groups; the
@@ -180,6 +221,9 @@ How to keep to it:
 - Every stage is finished for the whole model — or the report says which one is not.
 - All outer edges are treated; every body passes `check_bodies`.
 - Helper curves and sheets are deleted.
+- The bodies in `list_bodies` were compared with the list expected, and every one of them is
+  in the screenshots: a stray body left out of a hand-written list is not seen (a lever's
+  knuckle that was never united stood beside it through a whole showing).
 - Screenshots from the same sides as the reference were compared with it; the differences
   are corrected or named.
 - What is estimated or left out is in the report, not left for the user to find.
