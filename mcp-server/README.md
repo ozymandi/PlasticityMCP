@@ -7,6 +7,21 @@ MCP server for [Plasticity](https://www.plasticity.xyz/) 26.1.3: 146 tools over 
 
 What is covered compared with Plasticity itself, what is missing and why: [../docs/coverage.md](../docs/coverage.md).
 
+### Warnings and refusals
+
+`boolean`, `fillet` and `chamfer` check the Solids and Sheets they changed. `warnings` is in the reply only when there is something to say:
+
+| `code` | Meaning |
+|---|---|
+| `invalid` | The kernel's check finds faults in a body; the codes are in the message. |
+| `not_checked` | The operation is done, the check itself failed. |
+| `no_effect`, `tool_left` | No target changed; a tool is still in the document. |
+| `split` | A target came apart into several bodies. |
+| `faces_lost` | A fillet or chamfer left fewer faces than one new face per edge would give: it swallowed neighbours. |
+| `bounds_grown` | Only convex edges were treated and the body grew. Not said of approximate bounds. |
+
+When the kernel refuses one of the three, the error keeps Plasticity's words and ends with a line `Next:` - a smaller size that passes, the edges in the way, or a shift of the tools of at most 0.01 mm. The value was tried in Plasticity's own preview and thrown away: no geometry, undo step or selection changes. The search ends after 10 seconds. The value passes the kernel; whether it suits the design is another question.
+
 ## Native CAD tools (CDP, Plasticity 26.1.3 only)
 
 Real B-Rep operations through Plasticity's own factories and history. Unofficial, against internal APIs, pinned to **26.1.3** — any other version is refused. Units are millimetres.
@@ -118,10 +133,10 @@ Real B-Rep operations through Plasticity's own factories and history. Unofficial
 
 | Tool | Description |
 |------|-------------|
-| `get_body_topology` | What a body is made of, with ids: faces and edges of a Solid / Sheet (`include`: faces / edges / all) plus the control points of its spline faces, or segments, vertices and control points of a curve. On a detailed body ask for a part: `box` ({min, max}) keeps what lies inside it, `kinds` (line / circle / curve) keeps edges of those kinds. |
-| `boolean` | `union` / `difference` / `intersection` of `toolIds` against `targetIds`; `keepTools` optional. |
-| `fillet` | Round with `radius`: edges of a body (`edgeIds`), corner vertices of a curve (`vertexIds`), or every corner of a curve. On edges `shape` round / conic (+ `rho`) / g2. |
-| `chamfer` | Bevel by `distance`: edges of a body, or corners of a curve, the same way. On edges `distance2` makes it asymmetric. |
+| `get_body_topology` | What a body is made of, with ids: faces and edges of a Solid / Sheet (`include`: faces / edges / all) plus the control points of its spline faces, or segments, vertices and control points of a curve. On a detailed body ask for a part: `box` ({min, max}) keeps what lies inside it, `kinds` (line / circle / curve) keeps edges of those kinds. Every edge says its `convexity` (convex / concave / smooth / mixed / open). Edges are also chosen by `convexity`, `minLength`, `near` (the edge a point lies on, within 0.01 mm) and `run` (the tangent run it belongs to); then only edges are listed unless `include` says otherwise. |
+| `boolean` | `union` / `difference` / `intersection` of `toolIds` against `targetIds`; `keepTools` optional. See [Warnings and refusals](#warnings-and-refusals). |
+| `fillet` | Round with `radius`: edges of a body - `edges`, a choice such as `{ "convexity": ["convex"] }` or `{ "near": [x, y, z], "run": true }`, or their ids `edgeIds` -, corner vertices of a curve (`vertexIds`), or every corner of a curve. On edges `shape` round / conic (+ `rho`) / g2. |
+| `chamfer` | Bevel by `distance`: edges of a body (`edges` or `edgeIds`), or corners of a curve, the same way. On edges `distance2` makes it asymmetric. |
 | `extrude_faces` | Push / pull faces of a Solid by `distance`: positive adds outward, negative cuts in. On a Sheet the extrusion becomes a new Solid. |
 
 ### Solids
@@ -256,7 +271,7 @@ Real B-Rep operations through Plasticity's own factories and history. Unofficial
 
 | Tool | Description |
 |------|-------------|
-| `set_view` | Camera to a `view` (front / back / left / right / top / bottom / isometric) or, instead, to look from any `direction` (model → camera, e.g. [1, 1, 1] from behind) shaded like the isometric view; `fit` frames all bodies, or with `ids` only those — a close look at one part. |
+| `set_view` | Camera to a `view` (front / back / left / right / top / bottom / isometric) or, instead, to look from any `direction` (model → camera, e.g. [1, 1, 1] from behind) shaded like the isometric view; `fit` frames all bodies, or with `ids` only those — a close look at one part. `at` with `half` frames a place: the point at the middle, twice `half` mm on the shorter side of the picture. |
 | `set_xray` | X-ray drawing of the viewport `on` (see-through, hidden edges shown) or off (shaded); `native_status` reports the state as `xray`. Not an undo step; a saved file keeps the state, so `open_document` brings back the file's own and `new_document` starts in X-ray. |
 | `screenshot` | PNG of the 3D viewport (longest side ≤ 1568 px), returned as an image; optional `path`. |
 

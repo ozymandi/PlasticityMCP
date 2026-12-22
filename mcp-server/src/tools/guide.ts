@@ -33,7 +33,8 @@ Rules
 - Choose the way to build a form by its kind: straight walls - extrude a profile; round - revolve; sections that change along the length - loft; one section along a path - sweep; free forms - curves and patches. Boxes and cylinders are only for boxy and round parts.
 - No sharp edges on a finished model: fillet for cast and moulded shapes, chamfer for machined rims and holes. About 1-3 % of the part size; 0.3-0.5 mm on small rims.
 - Face, edge and region ids change after every change of a body: read get_body_topology / list_regions again before each call that takes them.
-- After every boolean, fillet or chamfer read the returned bounds and face count, then call check_bodies. An operation that succeeded can still give a wrong shape.
+- boolean, fillet, chamfer check their result: read \`warnings\`, and "Next:" after a refusal. After others call check_bodies.
+- Choose edges by \`convexity\`, not by ids.
 - Look at the result after each stage: set_view, then screenshot, from at least two sides. Compare with the drawing and correct before going on.
 - Name the bodies (rename_body) and keep the parts of one assembly in a group.
 - Undo only your own steps.
@@ -51,7 +52,7 @@ const TOPICS = {
   pitfalls: `Pitfalls (field-tested)
 - extrude_profile does not consume the source curve: the Wire stays in the scene. Delete every helper curve at the end.
 - A default create_polygon (normal +Z) extrudes toward -Z. For an upward extrude pass normal [0, 0, -1]. Always check the returned bounds.
-- A boolean union with a tool that does not touch the target does nothing ("Operation has no effect") and is not an error. After several unions check that the bounds grew; a missing part shows as bounds that never grew.
+- A boolean whose tools do not touch the target is refused ("Operation has no effect"). One such tool among others passes: a union warns of the tool left over, a difference consumes it without a word - compare the face count.
 - Align a scan before it is imported as a reference: its axes and origin from the machined bores and faces, which are true to hundredths, not from the cast skin. Take in a lighter copy where the scan is heavy, check that the copy is still closed, and measure on the full one.
 - No crease at a casting's parting level: two drafted walls that lean both ways are led smoothly through it, with one spline or arc in the section, even where the material has an edge there - on a clean model the highlight breaks and reads as a fault. Do it in the section, and say what it costs against the material.
 - Keep surfaces from nearly coinciding before a boolean (a precaution learned on another kernel, not tried here): walls a few hundredths of a millimetre apart, or crossing at a degree or so, are where unions fail. Let them cross at about 5 degrees, and keep parallel faces at clearly different heights.
@@ -147,12 +148,14 @@ Recipes
   edges: `Edges
 - Treat a body's edges while it is still simple, before text and small pockets: afterwards it has hundreds of edges.
 - Go through all outer edges of a body, not only the ones facing the camera.
-- Picking edges on a detailed body: get_body_topology with include "edges" and a thin \`box\` around the plane or line where they are, and \`kinds\` (line / circle / curve). A full listing is very long.
+- Choose edges by what they are, in fillet and chamfer themselves (\`edges\`), without a listing: { convexity: ["convex"] } is every outer edge; { near: [x, y, z], run: true } is a whole rim from one point on it; { convexity: ["concave"], box } is a junction. Add minLength to leave out short fragments. Smooth seams are left out by themselves. Ids (edgeIds) are for the case where no condition tells the wanted edges from the others.
+- To see what a choice holds, get_body_topology takes the same conditions. The last resort on a detailed body is a listing with include "edges" and a thin \`box\` around the plane or line where they are, and \`kinds\` (line / circle / curve). A full listing is very long.
 - Edges that meet in one vertex go into one fillet call with one radius. Corners first and the loop after is refused.
 - When a network of edges that meet in vertices refuses one call, fillet the main network first, then separately a chain that touches it only at its ends.
 - A thin edge limits the radius of the rims around it (next to a trailing edge about 2 mm thick only R2 passes). A shaft wider than the thin part it enters leaves ledges that refuse fillets - keep the shaft inside the profile.
 - A closed loop of edges takes a chamfer. An open chain that refuses a chamfer often takes a fillet of the same size.
-- A fillet that is too large does not fail — it gives another shape. Check the bounds, the face count and a screenshot.
+- A fillet that is too large does not fail — it gives another shape, and the reply warns of lost faces. Look at it before going on.
+- A refused fillet or chamfer: read the line "Next:" first. It names a smaller size that passes, or the edges in the way. The size passes the kernel; decide whether it suits the part.
 - Cheaper than filleting a solid: round the corners of the profile curve first (fillet / chamfer on the curve), then extrude.
 - Look at the junction on the material before rounding it: whether the groove is there at all, whether the model stands proud of it, how the wall runs into its neighbour. A round often fails because the wall was cut off where the real one bends into the next. When a fault stays at the same point whatever the values, change the construction, not the values.
 - A seam between two flush bodies is not a sharp edge; an outer rim is.
@@ -161,7 +164,9 @@ Recipes
   merge: `Merge
 - One piece: fixed parts that touch and are one part in reality (a housing and its bosses, ribs and lugs). Use boolean union.
 - Stay separate: moving parts (whatever turns, slides or is pressed), removable parts (covers, lids, fasteners), parts that are separate pieces in reality.
-- After the union bevel the junction: pick its edges with get_body_topology (include "edges", a thin \`box\` around the junction), then chamfer a closed loop or fillet an open chain.
+- Read the reply of the union: \`warnings\` names a tool left over, a body in pieces, an invalid result. A refusal by a hair names a shift of the tools that passes ("Next:"); use it where so small a shift does not matter.
+- After the union bevel the junction: chamfer a closed loop or fillet an open chain, with edges { convexity: ["concave"], box: a thin box around the junction }.
+- Look at the junction close: set_view with \`at\` on it and \`half\` of 5 to 20 mm, then screenshot. In a picture of the whole body it is a few dozen pixels.
 - A junction can be bevelled only where the joined part ends on the body. A part that runs past the body leaves an edge that cannot be bevelled — keep such a part separate.
 - Do not round a rim that will end up inside a junction.`,
 

@@ -1,6 +1,6 @@
 import { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { BODY_IDS_SCHEMA, BodyIds, Direction, native, ok, type ToolFamily, VEC3_SCHEMA } from "./shared.js";
+import { BODY_IDS_SCHEMA, BodyIds, Direction, native, ok, type ToolFamily, VEC3_SCHEMA, Vec3Mm } from "./shared.js";
 
 /** Camera and screenshots. */
 
@@ -15,9 +15,13 @@ const SetViewArgs = z
     direction: Direction.optional(),
     fit: z.boolean().optional().default(true),
     ids: BodyIds.optional(),
+    at: Vec3Mm.optional(),
+    half: z.number().positive().optional(),
   })
   .refine((a) => (a.view === undefined) !== (a.direction === undefined), "pass either view or direction")
-  .refine((a) => a.ids === undefined || a.fit, "ids frame the view: they need fit");
+  .refine((a) => a.ids === undefined || a.fit, "ids frame the view: they need fit")
+  .refine((a) => (a.at === undefined) === (a.half === undefined), "at and half go together: a point and half the size of the frame")
+  .refine((a) => a.at === undefined || a.ids === undefined, "pass either ids, or at with half");
 
 const SetXrayArgs = z.object({ on: z.boolean() });
 
@@ -32,7 +36,9 @@ const tools: Tool[] = [
       "direction along Z is refused — that is top / bottom; the call fails when the camera " +
       "ends elsewhere, e.g. the viewport was moved by hand meanwhile). `fit` (default true) also " +
       "frames all bodies — hidden and isolated-away ones included — or, with `ids`, only " +
-      "those bodies: the way to look closely at one part of a scene. X-ray or shaded follows " +
+      "those bodies: the way to look closely at one part of a scene. `at` with `half` " +
+      "frames a place instead: the point is at the middle and the shorter side of the picture " +
+      "shows twice `half` millimetres - for junctions, seams and small edges. X-ray or shaded follows " +
       "the window's X-ray toggle: switch it with set_xray. Not an undo step. Use before " +
       "screenshot to look at the model from a chosen side.",
     inputSchema: {
@@ -45,6 +51,8 @@ const tools: Tool[] = [
         direction: { ...VEC3_SCHEMA, description: "From the model towards the camera [x, y, z]; instead of view" },
         fit: { type: "boolean", default: true },
         ids: { ...BODY_IDS_SCHEMA, description: "Frame only these bodies" },
+        at: { ...VEC3_SCHEMA, description: "Frame this place [x, y, z]; with half" },
+        half: { type: "number", description: "Half the size of the frame, millimetres; with at" },
       },
     },
   },
@@ -83,7 +91,8 @@ const tools: Tool[] = [
 const handlers: ToolFamily["handlers"] = {
   set_view: async (rawArgs) => {
     const args = SetViewArgs.parse(rawArgs ?? {});
-    return ok(await native.setView(args.direction ?? args.view!, args.fit, args.ids));
+    const place = args.at && { atMm: args.at, halfMm: args.half! };
+    return ok(await native.setView(args.direction ?? args.view!, args.fit, args.ids, place));
   },
 
   set_xray: async (rawArgs) => {

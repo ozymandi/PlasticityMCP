@@ -80,6 +80,9 @@ async function main() {
     ["listing", () => listingChecks(native)],
     ["surfacing", () => surfacingChecks(native)],
     ["display", () => displayChecks(native)],
+    ["edges", () => edgeChoiceChecks(native)],
+    ["feedback", () => feedbackChecks(native)],
+    ["place", () => placeChecks(native)],
     // Replaces the test document, so it runs last and only where it can restore the baseline.
     ["document", () => documentChecks(native, baselineIds)],
   ];
@@ -2333,6 +2336,178 @@ async function displayChecks(native: NativeSession): Promise<void> {
  * path opens in place of the test document. It ends in a new document, which matches the
  * baseline only when that was the startup document: one default cube with id 1.
  */
+/** Choosing edges by what they are, in the listing and in fillet / chamfer. */
+async function edgeChoiceChecks(native: NativeSession): Promise<void> {
+  const X = 30000;
+  const box = async (o: Vec3, size: Vec3) => (await native.createBox([X + o[0], o[1], o[2]], size)).created[0]!.id;
+  const count = (t: BodyTopology, kind: string) => t.edges!.filter((e) => e.convexity === kind).length;
+  const refusal = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
+
+  const pocket = await box([0, 0, 0], [40, 40, 40]);
+  await native.boolean("difference", [pocket], [await box([10, 10, 30], [20, 20, 20])]);
+  const whole = await native.topology(pocket, "edges");
+  check("a box with a pocket: 16 convex, 8 concave", count(whole, "convex") === 16 && count(whole, "concave") === 8 &&
+    whole.edges!.length === 24);
+  check("nothing but convexity is added to an edge", Object.keys(whole.edges![0]!).sort().join(",") ===
+    "convexity,endMm,faceIds,id,kind,lengthMm,midMm,startMm", Object.keys(whole.edges![0]!).join(","));
+  const long = await native.topology(pocket, "edges", { convexity: ["convex"], minLengthMm: 30 });
+  check("convex and at least 30 long: the twelve outer edges", long.matched?.edges === 12, String(long.matched?.edges));
+  const inBox = await native.topology(pocket, "all", { boxMm: { min: [X - 1, -1, 39.9], max: [X + 41, 41, 40.1] } });
+  check("the box filter lists the top as before", inBox.edges?.length === 8 && inBox.faces?.length === 1,
+    `${inBox.edges?.length} edges, ${inBox.faces?.length} faces`);
+
+  const near = await native.topology(pocket, "edges", { nearMm: [X + 20, 0, 40] });
+  check("near: the edge under the point", near.edges?.length === 1 && near.edges[0]!.midMm.join() === `${X + 20},0,40`,
+    JSON.stringify(near.edges));
+  const beside = await native.topology(pocket, "edges", { nearMm: [X + 20, -1, 40] });
+  check("near: nothing beside an edge", beside.edges?.length === 0);
+
+  const plate = await box([100, 0, 0], [40, 30, 10]);
+  const uprights = (await native.topology(plate, "edges")).edges!.filter((e) => Math.abs(e.startMm[2] - e.endMm[2]) > 1);
+  const rounded = await native.filletEdges(plate, uprights.map((e) => e.id), 5);
+  check("an ordinary fillet by ids has no warnings and names no edges",
+    rounded.warnings === undefined && rounded.treatedEdgeIds === undefined, JSON.stringify(rounded.warnings));
+  const run = await native.topology(plate, "edges", { nearMm: [X + 120, 0, 10], run: true });
+  check("run: the whole rounded rim from one point", run.edges?.length === 8 &&
+    run.edges.every((e) => e.startMm[2] === 10 && e.endMm[2] === 10), `${run.edges?.length} edges`);
+  const smooth = await native.topology(plate, "edges", { convexity: ["smooth"] });
+  check("the seams of the fillets are smooth", smooth.edges?.length === 8, String(smooth.edges?.length));
+
+  // Round one corner of the plate: the two arcs of its rims, and the two smooth seams beside them.
+  const corner = { boxMm: { min: [X + 134.9, -1, -1] as Vec3, max: [X + 141, 5.1, 10.1] as Vec3 } };
+  const left = await native.chamferEdges(plate, corner, 0.5);
+  check("a choice in chamfer: smooth seams are left out and counted", left.leftOutEdges === 2 &&
+    left.treatedEdgeIds?.length === 2 && left.changed[0]?.id === plate, JSON.stringify({ ...left, changed: undefined }));
+
+  const hole = await box([200, 0, 0], [40, 40, 10]);
+  await native.boolean("difference", [hole], [(await native.createCylinder([X + 220, 20, -5], 8, 20)).created[0]!.id]);
+  const rim = await native.topology(hole, "edges", { nearMm: [X + 220 + 8 * Math.cos(1), 20 + 8 * Math.sin(1), 10] });
+  check("near on a circle: the rim of the hole", rim.edges?.length === 1 && rim.edges[0]!.radiusMm === 8, JSON.stringify(rim.edges));
+
+  const cube = await box([300, 0, 0], [40, 40, 40]);
+  const depth = (await native.state()).undoDepth;
+  const none = await refusal(native.chamferEdges(cube, { convexity: ["convex"], minLengthMm: 100 }, 1));
+  check("an empty choice is refused and says why", none.includes("12 edges: 12 convex, 0 at least 100 mm long"), none);
+  check("a refused choice is no undo step", (await native.state()).undoDepth === depth);
+  const outer = await native.filletEdges(cube, { convexity: ["convex"] }, 3);
+  check("every outer edge in one step", outer.treatedEdgeIds?.length === 12 && outer.undoDepth === depth + 1 &&
+    outer.changed[0]?.faceCount === 26 && outer.warnings === undefined,
+    `${outer.changed[0]?.faceCount} faces, ${JSON.stringify(outer.warnings)}`);
+
+  const open = await box([400, 0, 0], [40, 40, 40]);
+  await native.deleteFaces(open, [faceBy(await native.topology(open), [0, 0, 1])], false);
+  const rims = await native.topology(open, "edges", { convexity: ["open"] });
+  check("the edges of an opening are open", rims.edges?.length === 4 && rims.edges.every((e) => e.faceIds.length === 1));
+
+  const wire = (await native.createCircle([X + 520, 0, 0], 10)).created[0]!.id;
+  const curve = await refusal(native.filletEdges(wire, { convexity: ["convex"] }, 1));
+  check("a choice of edges is refused for a curve", curve.includes("vertexIds"), curve);
+}
+
+/** Warnings on a doubtful result, and the next step after a refusal. */
+async function feedbackChecks(native: NativeSession): Promise<void> {
+  const X = 40000;
+  const box = async (o: Vec3, size: Vec3) => (await native.createBox([X + o[0], o[1], o[2]], size)).created[0]!.id;
+  const codes = (r: MutationResult) => (r.warnings ?? []).map((w) => w.code).join(",");
+  const refusal = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message);
+  /** All that a refusal must leave as it was. */
+  const trace = async () => {
+    const s = await native.state();
+    return JSON.stringify([s.bodies, s.versions, s.undoDepth, s.redoDepth, await native.getSelectionDetail()]);
+  };
+
+  const base = await box([0, 0, 0], [40, 40, 10]);
+  const united = await native.boolean("union", [base], [await box([10, 10, 5], [10, 10, 20])]);
+  check("an ordinary union has no warnings", united.warnings === undefined, JSON.stringify(united.warnings));
+  const far = await box([100, 0, 0], [5, 5, 5]);
+  const floating = await refusal(native.boolean("union", [base], [far]));
+  check("a floating tool alone is refused and named", floating.includes("no effect") && floating.includes(`(${far})`), floating);
+  const mixed = await native.boolean("union", [base], [await box([0, 0, 5], [5, 5, 20]), far]);
+  check("a floating tool among others is named", codes(mixed) === "tool_left" && mixed.warnings![0]!.bodyIds.join() === String(far),
+    JSON.stringify(mixed.warnings));
+  const bar = await box([200, 0, 0], [60, 10, 10]);
+  const split = await native.boolean("difference", [bar], [await box([220, -5, -5], [10, 20, 20])]);
+  check("a bar cut in two", codes(split) === "split" && split.warnings![0]!.bodyIds.length === 2, JSON.stringify(split.warnings));
+
+  const topOf = async (id: number, z: number) =>
+    (await native.topology(id, "edges")).edges!.filter((e) => e.startMm[2] === z && e.endMm[2] === z).map((e) => e.id);
+  const plate = await box([300, 0, 0], [60, 40, 4]);
+  const swallowed = await native.filletEdges(plate, await topOf(plate, 4), 25);
+  check("an oversized fillet that passes is told", codes(swallowed).includes("faces_lost"), JSON.stringify(swallowed.warnings));
+  await native.undo();
+
+  // One redo entry and a selection, which a refusal must leave alone.
+  await box([500, 0, 0], [5, 5, 5]);
+  await native.undo();
+  await native.selectBodies([plate]);
+  const before = await trace();
+  const started = Date.now();
+  const refused = await refusal(native.chamferEdges(plate, await topOf(plate, 4), 25));
+  const size = Number(/Next: distance ([\d.]+) mm passes/.exec(refused)?.[1]);
+  check("a refused chamfer keeps the native words and names a size", refused.includes("16065") && size > 2 && size < 5, refused);
+  check("within the time limit", Date.now() - started < 15_000, `${Date.now() - started} ms`);
+  check("the refused chamfer leaves no trace", (await trace()) === before);
+  const passes = await native.chamferEdges(plate, await topOf(plate, 4), size);
+  check("the size named passes without warnings", passes.warnings === undefined, JSON.stringify(passes.warnings));
+  const old = await refusal(native.filletEdges(plate, ["1e1"], 1));
+  check("a stale id is refused at once, without a search", old.includes("Stale") && !old.includes("Next:"), old);
+
+  // Plasticity accepts this difference and leaves faults in the result (a G2-rounded block less
+  // its copy turned by a hundredth of a degree).
+  const soft = await box([700, 0, 0], [40, 30, 20]);
+  const softUprights = (await native.topology(soft, "edges")).edges!.filter((e) => Math.abs(e.startMm[2] - e.endMm[2]) > 1);
+  await native.filletEdges(soft, softUprights.map((e) => e.id), 8, { shape: "g2" });
+  const softTwin = (await native.copyBodies([soft], [0, 0, 7])).created[0]!.id;
+  await native.rotateBodies([softTwin], [1, 0, 0], 0.01, [X + 700, 0, 10]);
+  const faulty = await native.boolean("difference", [soft], [softTwin]);
+  const checked = await native.checkBodies([...faulty.changed, ...faulty.created].map((b) => b.id));
+  const invalid = checked.filter((b) => !b.valid);
+  check("an invalid result is told, as check_bodies tells it", invalid.length > 0 &&
+    faulty.warnings?.filter((w) => w.code === "invalid").length === invalid.length &&
+    faulty.warnings.some((w) => w.message.includes(String(invalid[0]!.faultCodes[0]))), JSON.stringify(faulty.warnings));
+
+  // Two copies of a rounded block, one turned by a hundredth of a degree: refused by a hair.
+  const block = await box([600, 0, 0], [40, 30, 20]);
+  const uprights = (await native.topology(block, "edges")).edges!.filter((e) => Math.abs(e.startMm[2] - e.endMm[2]) > 1);
+  await native.filletEdges(block, uprights.map((e) => e.id), 8);
+  const twin = (await native.copyBodies([block], [0, 0, 7])).created[0]!.id;
+  await native.rotateBodies([twin], [1, 0, 0], 0.01, [X + 600, 0, 10]);
+  await box([500, 0, 0], [5, 5, 5]);
+  await native.undo();
+  const beforeUnion = await trace();
+  const hair = await refusal(native.boolean("union", [block], [twin]));
+  const shift = /shifted by \[([^\]]+)\]/.exec(hair)?.[1]?.split(",").map(Number) as Vec3 | undefined;
+  check("a union refused by a hair names a shift",
+    shift !== undefined && Math.hypot(...shift) <= 0.01 && hair.includes("nothing was moved"), hair);
+  check("the refused union leaves no trace", (await trace()) === beforeUnion);
+  if (shift) {
+    await native.moveBodies([twin], shift);
+    const moved = await native.boolean("union", [block], [twin]).then((r) => `passed ${codes(r)}`, (e: Error) => e.message);
+    check("the shift named passes", moved === "passed ", moved);
+  }
+}
+
+/** A place framed by a point and half the size of the frame. */
+async function placeChecks(native: NativeSession): Promise<void> {
+  const X = 50000;
+  await native.createBox([X, 0, 0], [500, 300, 100]);
+  const at: Vec3 = [X + 500, 0, 100];
+  // What the camera shows is read from Plasticity itself; the tool does not report it.
+  const reader = native as unknown as { call<T>(code: string): Promise<T> };
+  const shorterSide = () => reader.call<number>(`function () {
+    const camera = Array.from(this.viewports)[0].camera, o = camera.orthographic;
+    return Math.min(o.right - o.left, o.top - o.bottom) / camera.zoom * 1000;
+  }`);
+  for (const view of ["front", "top", "isometric", [1, -2, 0.5]] as Array<ViewName | Vec3>) {
+    const info = await native.setView(view, true, undefined, { atMm: at, halfMm: 10 });
+    const side = await shorterSide();
+    check(`${JSON.stringify(view)}: the point at the middle, 20 mm on the shorter side`,
+      info.targetMm.every((v, i) => Math.abs(v - at[i]!) < 1e-3) && Math.abs(side - 20) < 0.01, `${side} mm`);
+  }
+  await native.setView("front");
+  check("without a place the bodies are framed as before", (await shorterSide()) > 500);
+}
+
 async function documentChecks(native: NativeSession, baselineIds: string): Promise<void> {
   const folder = mkdtempSync(join(tmpdir(), "plasticity-mcp-doc-"));
   if (baselineIds !== "1" || /[^\x00-\x7f]/.test(folder)) {

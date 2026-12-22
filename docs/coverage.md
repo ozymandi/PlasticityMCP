@@ -21,9 +21,9 @@ State on 2026-11-20: **146 tools** (145 for Plasticity, plus `modelling_guide`, 
 - **Ids of faces, edges, curve segments, vertices, control points and regions are valid only until the body changes.** Re-read `get_body_topology` / `list_regions` after every operation; stale ids are refused.
 - **Bounds of free-form bodies are approximate.** For a body with spline (or other non-analytic) faces the bounds come from the control polygons and can be millimetres larger than the surface; such bodies carry `boundsApproximate: true`. Check their size with a boolean or `set_section_view`.
 - **Face and edge tools take one body per call.**
-- **A full `get_body_topology` of a detailed body is very long** (337 edges are about 130 thousand characters). It takes a `box` and edge `kinds` to list only a part; there is no filter by convexity.
+- **A full `get_body_topology` of a detailed body is very long** (337 edges are about 130 thousand characters). List a part: `box`, edge `kinds`, `convexity`, `minLength`, `near` with `run`. `fillet` and `chamfer` take the same choice as `edges`, without a listing.
 - **Instances and reference meshes are not bodies.** They have ids of their own; `list_bodies`, the transform tools and the modelling tools do not see them.
-- **A refused or failed operation shows a red toast** in the Plasticity window.
+- **A refused or failed operation shows a red toast** in the Plasticity window. The search for the next step that follows a refused `boolean`, `fillet` or `chamfer` shows none and leaves no trace; it takes at most about 10 seconds.
 - **Long automated sessions:** the renderer's memory grows with every operation and is not given back. After several thousand operations in one session the renderer process was lost once; restart Plasticity before a long run.
 - **Tested on geometry made by the tools themselves** (boxes, cylinders, lofts, simple sheets) in a fresh document. Not tested on heavy imported models from other CAD systems.
 
@@ -99,8 +99,8 @@ A closed curve → Solid, an open one → Sheet. A curve id is refused when othe
 
 | Plasticity | Tool | Limits |
 |------------|------|--------|
-| Boolean: union, difference, intersection | `boolean` | Union of a Sheet target with a Solid tool fails in the kernel. |
-| Fillet, Chamfer (edges) | `fillet`, `chamfer` | Constant radius / distance; fillet `shape` round / conic (`rho`) / g2 (G2 seams; fails on large sets where round works), chamfer `distance2` (asymmetric; the face that gets each distance follows the edge direction). Two-distance fillets, variable radius and the Chordal / Full shapes are not exposed. **An oversized fillet does not fail** — it silently gives another shape; check the returned bounds. |
+| Boolean: union, difference, intersection | `boolean` | Union of a Sheet target with a Solid tool fails in the kernel. Tools that do not reach the target: refused when none does; among others, a union leaves them in the document (`tool_left`), a difference and an intersection consume them without a word. |
+| Fillet, Chamfer (edges) | `fillet`, `chamfer` | Constant radius / distance; fillet `shape` round / conic (`rho`) / g2 (G2 seams; fails on large sets where round works), chamfer `distance2` (asymmetric; the face that gets each distance follows the edge direction). Two-distance fillets, variable radius and the Chordal / Full shapes are not exposed. **An oversized fillet does not fail** — it gives another shape; the reply then has the warning `faces_lost`. |
 | Extrude (faces, push / pull) | `extrude_faces` | On a Sheet the extrusion becomes a new Solid. |
 | Cut | `cut` | Cutters are curves or faces of another body. **No plane cutter** — Plasticity's Cut has none either; a plane cut is a straight line with `direction` and `extend`. |
 | Hollow | `hollow` | One Solid per call. The native `local` option is not exposed: it failed in the kernel (`cant_hollow`). |
@@ -213,7 +213,7 @@ File tools take absolute paths, check the extension and do not replace an existi
 |------------|------|--------|
 | Construction plane | `set_construction_plane` | The active plane only; saved planes of the document are not handled. |
 | Units, grid | `get_environment` | **Read only.** |
-| View orientation | `set_view` | Six axis views and isometric, optional fit. |
+| View orientation | `set_view` | Six axis views, isometric and any direction; optional fit to all bodies or to some; or a place (`at`, `half`). |
 | X-ray | `set_xray` | The first viewport's X-ray toggle, on or off; the state is in `native_status`. Not an undo step and does not mark the document changed, but a saved file keeps it: `open_document` brings back the file's own state, `new_document` starts in X-ray. |
 | Undo, Redo | `undo`, `redo` | — |
 
