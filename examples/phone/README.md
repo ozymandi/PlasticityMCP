@@ -9,7 +9,9 @@ The handset is 170 mm long, the stand 82 x 80 x 74 mm.
 Files: `phone.plasticity`, `phone.step`, `view-*.png` (six axis views and four isometrics),
 `detail-*.png` (keypad, head, earpiece, rear speaker, empty stand), `drawings/` (hidden-line SVG
 drawings `phone-{front,back,left,right,top,bottom,isometric,sheet}.svg` from `export_drawing`,
-1 unit = 1 mm, and `phone-presentation.png`, all eight in one column).
+1 unit = 1 mm, and `phone-presentation.png`, all eight in one column), `phone-360.mp4` (one full
+turn, a loop of 8 s, 1080 x 1920, rendered in Blender 5.3 Cycles from `export_mesh` files; the
+contents of the display are a texture there, not part of the model).
 
 ## Dimensions and where they come from
 
