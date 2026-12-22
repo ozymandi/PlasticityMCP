@@ -111,6 +111,12 @@ export interface FaceInfo {
   edgeIds: string[];
 }
 
+/**
+ * How the two faces of an edge meet. `smooth`: tangentially; `mixed`: differently in different
+ * places along the edge; `open`: the edge has one face only.
+ */
+export type Convexity = "convex" | "concave" | "smooth" | "mixed" | "open";
+
 export interface EdgeInfo {
   id: string;
   kind: "line" | "circle" | "curve";
@@ -119,6 +125,7 @@ export interface EdgeInfo {
   midMm: Vec3;
   endMm: Vec3;
   radiusMm?: number;
+  convexity: Convexity;
   faceIds: string[];
 }
 
@@ -141,11 +148,17 @@ export interface CurvePointInfo {
 /**
  * Limits what a topology read lists. `boxMm`: only what lies inside the box — edges and
  * segments with start, middle and end inside, faces by their centre, points by position.
- * `kinds`: only edges and segments of these kinds.
+ * `kinds`: only edges and segments of these kinds. The rest is for the edges of a Solid / Sheet:
+ * `nearMm`: only edges the point lies on. Conditions are joined by "and"; `run` then adds the
+ * edges that continue the chosen ones tangentially.
  */
-export interface TopologyFilter {
+export interface EdgeChoice {
   boxMm?: { min: Vec3; max: Vec3 };
   kinds?: Array<EdgeInfo["kind"]>;
+  convexity?: Convexity[];
+  minLengthMm?: number;
+  nearMm?: Vec3;
+  run?: boolean;
 }
 
 export interface BodyTopology {
@@ -380,6 +393,19 @@ export interface MutationResult {
   bodyCount: number;
   undoDepth: number;
   redoDepth: number;
+  /** Only when there is something to say about the result. */
+  warnings?: Warning[];
+  /** The edges a choice came to, by their ids before the operation. */
+  treatedEdgeIds?: string[];
+  /** Edges a choice held that cannot be rounded or bevelled: smooth ones, and open ones. */
+  leftOutEdges?: number;
+}
+
+/** Something doubtful about a result that passed. */
+export interface Warning {
+  code: "invalid" | "not_checked" | "no_effect" | "tool_left" | "split" | "faces_lost" | "bounds_grown";
+  bodyIds: number[];
+  message: string;
 }
 
 export type ViewName = "front" | "back" | "left" | "right" | "top" | "bottom" | "isometric";

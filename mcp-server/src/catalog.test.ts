@@ -7,6 +7,7 @@ import { scene } from "./tools/scene.js";
 import type { ToolFamily } from "./tools/shared.js";
 import { solids } from "./tools/solids.js";
 import { transforms } from "./tools/transforms.js";
+import { view } from "./tools/view.js";
 
 let failures = 0;
 
@@ -117,6 +118,22 @@ const fails = async (run: () => Promise<unknown>, part: string) => {
     await fails(() => compact.handlers.call_tool({ name: "mirror_bodies", arguments: {} }), ""),
   );
   check("cannot call itself", await fails(() => compact.handlers.call_tool({ name: "call_tool", arguments: {} }), "Unknown tool"));
+}
+
+{
+  console.log("[arguments refused before Plasticity is asked]");
+  const place = view.handlers.set_view!;
+  check("at without half", await fails(() => place({ view: "front", at: [0, 0, 0] }), "at and half go together"));
+  check("half without at", await fails(() => place({ view: "front", half: 5 }), "at and half go together"));
+  check("half must be positive", await fails(() => place({ view: "front", at: [0, 0, 0], half: 0 }), "half"));
+  check("a place and bodies", await fails(() => place({ view: "front", at: [0, 0, 0], half: 5, ids: [1] }), "either ids"));
+  for (const [name, size] of [["fillet", { radius: 1 }], ["chamfer", { distance: 1 }]] as const) {
+    const run = solids.handlers[name]!;
+    const both = { id: 1, ...size, edges: { convexity: ["convex"] }, edgeIds: ["1e1"] };
+    check(`${name}: edges and edgeIds at once`, await fails(() => run(both), "pass one of"));
+    check(`${name}: a choice without a condition`, await fails(() => run({ id: 1, ...size, edges: { run: true } }), "needs a condition"));
+    check(`${name}: an unknown condition`, await fails(() => run({ id: 1, ...size, edges: { convex: true } }), "convex"));
+  }
 }
 
 {

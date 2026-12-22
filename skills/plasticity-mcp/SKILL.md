@@ -2,7 +2,7 @@
 name: plasticity-mcp
 description: Model real CAD geometry in a running Plasticity window through the Plasticity MCP server (tools mcp__plasticity__*: native_connect, create_*, extrude_profile, boolean, fillet, chamfer, cut, get_body_topology, …). Use whenever the user asks to build, edit, measure or export a part or a model in Plasticity, to model something from a drawing or a description, or mentions Plasticity MCP.
 metadata:
-  version: "1.4.0"
+  version: "1.5.0"
   author: ozymandi
 ---
 
@@ -71,9 +71,9 @@ step of detailing.
      (covers, lids, fasteners), parts that are a different piece on the real object. When in
      doubt, ask in the brief.
    - The junction edges exist only after the union, on a body that is already detailed.
-     Pick them with the filter of `get_body_topology` — `include: "edges"` plus a thin `box`
-     around the plane or the line of the junction, and `kinds` when it helps — never with a
-     full listing.
+     Choose them in the call itself: `edges: { convexity: ["concave"], box }` with a thin box
+     around the junction — never from a full listing. Read the `warnings` of the union first,
+     and look at the junction close (`set_view` with `at` and `half`).
    - Build the parts so that the junction
      comes out clean: let a part run a little into the one it joins, and do not round a rim
      that will end up buried in the junction (a rounded rim lying on a flat face gives a
@@ -157,7 +157,13 @@ How to keep to it:
 - Treat the edges of a body in the refining stage, body by body — not as something left for
   "later" that never comes.
 - Do it **before fine detail** (engraved text, small pockets): afterwards the body has
-  hundreds of edges and picking the right ones from `get_body_topology` is expensive.
+  hundreds of edges and choosing the right ones is hard.
+- **Choose edges by what they are, not by ids from a listing.** `fillet` and `chamfer` take
+  `edges`: `{ convexity: ["convex"] }` is every outer edge; `{ near: [x, y, z], run: true }` a
+  whole rim from one point on it; `{ convexity: ["concave"], box }` a junction; `minLength`
+  leaves out short fragments. Smooth seams are left out by themselves, and the reply names the
+  edges taken. `edgeIds` are for the case where no condition tells the wanted edges from the
+  others.
 - Choose by the look of the real object: `fillet` for cast, moulded and pressed shapes,
   `chamfer` for machined rims, rings and holes. Size by the part — roughly 1–3 % of the
   body size for outer edges, smaller (0.3–0.5 mm on a hand-sized object) for rims and holes.
@@ -182,10 +188,9 @@ How to keep to it:
 - Round parts (shafts, knobs, buttons, rings, bosses): draw the half section as one closed
   polyline with the chamfers already in it and `revolve_profile` it about its axis — three
   small calls and no topology read. A profile edge may lie on the axis.
-- A full `get_body_topology` is expensive (about 20 thousand tokens for a body of 70 edges).
-  On anything but a simple body read it through the filter: `box` ({min, max}, a thin box
-  around the plane or the line where the wanted edges are) and `kinds` (line / circle /
-  curve). That is how junction edges are picked after a union.
+- A full `get_body_topology` is expensive (about 20 thousand tokens for a body of 70 edges) and
+  the last resort. It takes the same conditions as `edges` (`convexity`, `minLength`, `kinds`,
+  `box`, `near`, `run`): use them to see what a choice holds.
 - Profiles: round the corners of the curve first (`fillet` / `chamfer` with `vertexIds`, or
   every corner without ids), then extrude — cheaper than filleting the solid's edges.
 - **Look at the junction on the material before rounding it**: whether the groove is there at
@@ -193,8 +198,11 @@ How to keep to it:
   fails because the wall was cut off where the real one bends into the next. When a fault stays
   at the same point whatever the values, change the construction, not the values.
 - A seam between two flush bodies is not a bare edge; an outer rim is.
-- **An oversized fillet does not fail** — Plasticity silently gives another shape. Check the
-  returned bounds and face count, and look at a screenshot.
+- **An oversized fillet does not fail** — Plasticity gives another shape, and the reply warns
+  `faces_lost`. Look at it before the next step.
+- **A refused fillet or chamfer: read the line `Next:` before trying sizes by hand.** It names a
+  smaller size that passes, or the edges in the way. The size passes the kernel; whether it
+  suits the part is yours to judge.
 - If an edge really cannot be treated (the kernel refuses, or it would destroy a neighbouring
   feature), say which one and why instead of leaving it silently.
 
@@ -234,9 +242,13 @@ How to keep to it:
   (type `Wire` in `list_bodies`). Delete every helper wire at the end.
 - **Polygon extrusion direction**: a default `create_polygon` (normal +Z) extrudes toward
   −Z. For an upward extrude pass `normal: [0,0,-1]`. Always check the returned bounds.
-- **A `boolean` union of a floating (non-intersecting) tool is a silent no-op**
-  ("Operation has no effect"), not an error. After any multi-step union verify the
-  resulting `boundsMm` — a missing part shows up as a bounds that never grew.
+- **A `boolean` whose tools do not touch the target is refused** ("Operation has no effect").
+  One such tool among others passes: a union warns `tool_left` and names it, a difference or an
+  intersection consumes it without a word — compare the face count with what you expected.
+- **A boolean refused by a hair** (21653; near-coincident curved walls): the line `Next:` names a
+  shift of the tools of a few thousandths of a millimetre with which it passes. Use it where so
+  small a shift does not matter, not where a face of the tool must lie exactly on the target's.
+  Nothing was moved: `move_bodies`, then the same call.
 - **Align a scan before it is imported as a reference**: its axes and origin from the machined
   bores and faces, which are true to hundredths, not from the cast skin. Take in a lighter copy
   where the scan is heavy, check that the copy is still closed, and measure on the full one.
@@ -427,9 +439,12 @@ Every command of Plasticity's modelling menu, by what it is for:
 - Units are millimetres and degrees. Z is up; the front view looks along +Y.
 - Face, edge, vertex and region ids change after every change of the body: re-read
   `get_body_topology` / `list_regions` before each operation that takes them.
-- After risky steps (booleans, fillets, deleted faces): `check_bodies`, and a `screenshot`
-  from `set_view` to see the result. To look closely at one part of a scene pass its
-  bodies as `ids` to `set_view` — without them it frames everything. Whether a view is
+- `boolean`, `fillet` and `chamfer` check their result themselves: a reply with `warnings` is
+  looked at before the next step. After other risky steps (deleted faces, lofts, imports) call
+  `check_bodies`. Then a `screenshot` from `set_view` to see the result. To look closely at one
+  part of a scene pass its bodies as `ids` to `set_view`; at a junction, a seam or a small edge
+  pass `at` (a point on it) and `half` (half the frame, 5 to 20 mm) — in a picture of the whole
+  body it is a few dozen pixels. Whether a view is
   X-ray or shaded follows the X-ray toggle of the window (`native_status` reports it as
   `xray`): `set_xray` `on: false` before presentation screenshots, `on: true` to see
   inner parts through the body. `new_document` starts in X-ray, and `open_document` brings

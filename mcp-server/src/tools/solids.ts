@@ -12,17 +12,19 @@ import {
   TOPOLOGY_IDS_SCHEMA,
   TopologyIds,
   VEC3_SCHEMA,
-  BOX_SCHEMA,
-  BoxMm,
+  EDGE_CHOICE_FIELDS,
+  EDGE_CHOICE_PROPERTIES,
+  EdgeChoiceArgs,
+  EDGES_SCHEMA,
+  toEdgeChoice,
 } from "./shared.js";
 
 /** Topology and the operations on Solids and Sheets: boolean, cut, faces, edges, patch, join. */
 
 const GetBodyTopologyArgs = z.object({
   id: BodyId,
-  include: z.enum(["faces", "edges", "all"]).optional().default("all"),
-  box: BoxMm.optional(),
-  kinds: z.array(z.enum(["line", "circle", "curve"])).min(1).optional(),
+  include: z.enum(["faces", "edges", "all"]).optional(),
+  ...EDGE_CHOICE_FIELDS,
 });
 
 const BooleanArgs = z.object({
@@ -32,13 +34,15 @@ const BooleanArgs = z.object({
   keepTools: z.boolean().optional().default(false),
 });
 
-const oneCornerKind = (a: { edgeIds?: string[]; vertexIds?: string[] }) =>
-  a.edgeIds === undefined || a.vertexIds === undefined;
-const ONE_CORNER_KIND_MESSAGE = "pass edgeIds (a body) or vertexIds (a curve), not both";
+const oneCornerKind = (a: { edges?: unknown; edgeIds?: string[]; vertexIds?: string[] }) =>
+  [a.edges, a.edgeIds, a.vertexIds].filter((v) => v !== undefined).length <= 1;
+const ONE_CORNER_KIND_MESSAGE = "pass one of edges, edgeIds (a body) or vertexIds (a curve)";
+const ofEdges = (a: { edges?: unknown; edgeIds?: string[] }) => a.edges !== undefined || a.edgeIds !== undefined;
 
 const FilletArgs = z
   .object({
     id: BodyId,
+    edges: EdgeChoiceArgs.optional(),
     edgeIds: TopologyIds.optional(),
     vertexIds: TopologyIds.optional(),
     radius: z.number().positive(),
@@ -46,18 +50,19 @@ const FilletArgs = z
     rho: z.number().gt(0).lt(1).optional(),
   })
   .refine(oneCornerKind, ONE_CORNER_KIND_MESSAGE)
-  .refine((a) => (a.shape === undefined && a.rho === undefined) || a.edgeIds !== undefined, "shape and rho apply to edges of a Solid / Sheet");
+  .refine((a) => (a.shape === undefined && a.rho === undefined) || ofEdges(a), "shape and rho apply to edges of a Solid / Sheet");
 
 const ChamferArgs = z
   .object({
     id: BodyId,
+    edges: EdgeChoiceArgs.optional(),
     edgeIds: TopologyIds.optional(),
     vertexIds: TopologyIds.optional(),
     distance: z.number().positive(),
     distance2: z.number().positive().optional(),
   })
   .refine(oneCornerKind, ONE_CORNER_KIND_MESSAGE)
-  .refine((a) => a.distance2 === undefined || a.edgeIds !== undefined, "distance2 applies to edges of a Solid / Sheet");
+  .refine((a) => a.distance2 === undefined || ofEdges(a), "distance2 applies to edges of a Solid / Sheet");
 
 const ExtrudeFacesArgs = z.object({
   id: BodyId,
@@ -174,7 +179,7 @@ const tools: Tool[] = [
       "What one body is made of, with the ids that the editing tools take. For a Solid / Sheet: " +
       "faces (id, surface type, planar, centre, outward normal, radius if round, edge ids) and " +
       "edges (id, kind line / circle / curve, length, start / mid / end points, radius for " +
-      "circles, adjacent face ids). For a curve: whether it is closed, its segments (id, kind, " +
+      "circles, `convexity`, adjacent face ids). For a curve: whether it is closed, its segments (id, kind, " +
       "length, start / mid / end), its vertices (id, position — where segments meet or the " +
       "curve ends) and its control points (id, position). A Solid / Sheet with spline faces " +
       "also lists `controlPoints` — the control points of its surfaces (none on planes, " +
@@ -185,21 +190,18 @@ const tools: Tool[] = [
       "ask for a part of it: `box` ({min, max}) keeps only what lies inside the box — edges " +
       "and segments with their start, middle and end inside, faces by their centre, vertices " +
       "and control points by position; `kinds` keeps only edges / segments of those kinds. A " +
-      "thin box picks the edges in one plane or along one line. With a filter the result has " +
+      "thin box picks the edges in one plane or along one line. Edges of a Solid / Sheet can also " +
+      "be chosen by `convexity`, `minLength`, `near` (the edge a point lies on) and `run` (the " +
+      "whole tangent run it belongs to); with these only edges are listed unless `include` says " +
+      "otherwise. fillet and chamfer take the same choice directly as `edges`. With a filter the result has " +
       "`matched` counts; `faceCount` / `edgeCount` stay the totals of the body.",
     inputSchema: {
       type: "object",
       required: ["id"],
       properties: {
         id: { type: "number" },
-        include: { type: "string", enum: ["faces", "edges", "all"], default: "all" },
-        box: BOX_SCHEMA,
-        kinds: {
-          type: "array",
-          minItems: 1,
-          items: { type: "string", enum: ["line", "circle", "curve"] },
-          description: "Only edges / segments of these kinds",
-        },
+        include: { type: "string", enum: ["faces", "edges", "all"], description: "Default all; edges when edges are chosen by convexity, minLength, near or run" },
+        ...EDGE_CHOICE_PROPERTIES,
       },
     },
   },
@@ -208,7 +210,10 @@ const tools: Tool[] = [
     description:
       "Boolean operation on bodies: `union` merges tools into targets, `difference` subtracts " +
       "tools from targets, `intersection` keeps the common volume. Targets keep their ids and " +
-      "come back in `changed`; tools are consumed (in `removedIds`) unless keepTools is true. " +
+      "come back in `changed`; tools are consumed (in `removedIds`) unless keepTools is true. The " +
+      "result is checked: `warnings` appears when a body is invalid, nothing changed, a tool was " +
+      "left over or a target came apart. A refusal by the kernel ends with a line `Next:` - a " +
+      "shift of the tools of a few thousandths of a millimetre that passes, if there is one. " +
       "Undoable.",
     inputSchema: {
       type: "object",
@@ -224,19 +229,24 @@ const tools: Tool[] = [
   {
     name: "fillet",
     description:
-      "Round corners with a constant `radius` in millimetres. On a Solid / Sheet: the edges " +
-      "`edgeIds`. On a curve: the corner vertices `vertexIds`, or every corner of the curve " +
+      "Round corners with a constant `radius` in millimetres. On a Solid / Sheet: `edges` - a " +
+      "choice by what they are, e.g. { convexity: [\"convex\"] } for every outer edge or { near: " +
+      "[x, y, z], run: true } for a whole rim - or the ids `edgeIds`. On a curve: the corner vertices `vertexIds`, or every corner of the curve " +
       "when neither list is given. The ids come from get_body_topology of the same body or " +
       "curve, read after its last change. On edges, `shape`: round (default, a circular " +
       "section), conic with `rho` between 0 and 1 (lower is flatter, higher is fuller), or g2 " +
       "(curvature-continuous: the seams with the neighbouring faces measure G2 — for moulded, " +
       "class-A looking edges; on many edges at once it can fail where round works, so blend " +
-      "fewer edges per call). Undoable.",
+      "fewer edges per call). The " +
+      "result is checked: `warnings` appears when the body is invalid, lost faces or grew. A " +
+      "refusal by the kernel ends with a line `Next:` - a smaller size that passes, or the edges " +
+      "in the way. Undoable.",
     inputSchema: {
       type: "object",
       required: ["id", "radius"],
       properties: {
         id: { type: "number" },
+        edges: EDGES_SCHEMA,
         edgeIds: { ...TOPOLOGY_IDS_SCHEMA, description: "Edges of a Solid / Sheet" },
         vertexIds: { ...TOPOLOGY_IDS_SCHEMA, description: "Corner vertices of a curve" },
         radius: { type: "number" },
@@ -249,16 +259,20 @@ const tools: Tool[] = [
     name: "chamfer",
     description:
       "Bevel corners by `distance` in millimetres, measured along each side. On a Solid / " +
-      "Sheet: the edges `edgeIds`. On a curve: the corner vertices `vertexIds`, or every " +
+      "Sheet: `edges` (a choice by what they are, as in fillet) or the ids `edgeIds`. On a curve: the corner vertices `vertexIds`, or every " +
       "corner when neither list is given. The ids come from get_body_topology of the same " +
       "body or curve, read after its last change. On edges, `distance2` makes an asymmetric " +
       "chamfer: `distance` into one face and `distance2` into the other (which face gets " +
-      "which follows the edge's direction — swap the values if it comes out reversed). Undoable.",
+      "which follows the edge's direction — swap the values if it comes out reversed). The " +
+      "result is checked: `warnings` appears when the body is invalid, lost faces or grew. A " +
+      "refusal by the kernel ends with a line `Next:` - a smaller size that passes, or the edges " +
+      "in the way. Undoable.",
     inputSchema: {
       type: "object",
       required: ["id", "distance"],
       properties: {
         id: { type: "number" },
+        edges: EDGES_SCHEMA,
         edgeIds: { ...TOPOLOGY_IDS_SCHEMA, description: "Edges of a Solid / Sheet" },
         vertexIds: { ...TOPOLOGY_IDS_SCHEMA, description: "Corner vertices of a curve" },
         distance: { type: "number" },
@@ -491,7 +505,9 @@ const tools: Tool[] = [
 const handlers: ToolFamily["handlers"] = {
   get_body_topology: async (rawArgs) => {
     const args = GetBodyTopologyArgs.parse(rawArgs ?? {});
-    return ok(await native.topology(args.id, args.include, { boxMm: args.box, kinds: args.kinds }));
+    const { id, include, ...choice } = args;
+    const byEdge = [choice.convexity, choice.minLength, choice.near, choice.run].some((v) => v !== undefined);
+    return ok(await native.topology(id, include ?? (byEdge ? "edges" : "all"), toEdgeChoice(choice)));
   },
 
   boolean: async (rawArgs) => {
@@ -503,15 +519,17 @@ const handlers: ToolFamily["handlers"] = {
 
   fillet: async (rawArgs) => {
     const args = FilletArgs.parse(rawArgs ?? {});
-    if (args.edgeIds) {
-      return ok(await native.filletEdges(args.id, args.edgeIds, args.radius, { shape: args.shape, rho: args.rho }));
+    const edges = args.edges ? toEdgeChoice(args.edges) : args.edgeIds;
+    if (edges) {
+      return ok(await native.filletEdges(args.id, edges, args.radius, { shape: args.shape, rho: args.rho }));
     }
     return ok(await native.filletCurve(args.id, args.radius, args.vertexIds));
   },
 
   chamfer: async (rawArgs) => {
     const args = ChamferArgs.parse(rawArgs ?? {});
-    if (args.edgeIds) return ok(await native.chamferEdges(args.id, args.edgeIds, args.distance, args.distance2));
+    const edges = args.edges ? toEdgeChoice(args.edges) : args.edgeIds;
+    if (edges) return ok(await native.chamferEdges(args.id, edges, args.distance, args.distance2));
     // On a curve the native fillet with a negative radius is the chamfer.
     return ok(await native.filletCurve(args.id, -args.distance, args.vertexIds));
   },

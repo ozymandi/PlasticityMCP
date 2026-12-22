@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { checkOutput } from "../files.js";
 
 import { ExchangeTools } from "./exchange.js";
-import { delay } from "./math.js";
+import { delay, MM, toMeters } from "./math.js";
 import { BUSY_GUARD } from "./snippets.js";
 import { CameraInfo, Screenshot, Vec3, ViewName } from "./types.js";
 
@@ -106,9 +106,15 @@ export class ViewTools extends ExchangeTools {
    * Point the first viewport's camera at a standard view, or — with a direction instead of a
    * name — look at the model from that side (the vector from the model towards the camera),
    * shaded like the isometric view. `fit` also frames every body, or only the bodies `ids`.
-   * Not an undo step.
+   * `place` frames a place instead of bodies: the point is at the middle of the viewport, whose
+   * shorter side shows twice `halfMm`. Not an undo step.
    */
-  setView(view: ViewName | Vec3, fit = true, ids?: number[]): Promise<CameraInfo> {
+  setView(
+    view: ViewName | Vec3,
+    fit = true,
+    ids?: number[],
+    place?: { atMm: Vec3; halfMm: number },
+  ): Promise<CameraInfo> {
     const custom = Array.isArray(view);
     // The camera keeps Z up, so it cannot look straight along Z: that is what top / bottom are.
     if (custom && Math.hypot(view[0], view[1]) < 1e-6 * Math.hypot(...view)) {
@@ -131,7 +137,7 @@ export class ViewTools extends ExchangeTools {
           // What to frame is settled before the camera moves, so a wrong id changes nothing.
           const min = [Infinity, Infinity, Infinity];
           const max = [-Infinity, -Infinity, -Infinity];
-          if (args.fit) {
+          if (args.fit && !args.place) {
             const wanted = args.ids ? new Set(args.ids) : null;
             const found = new Set();
             for (const [versionId, item] of this.geo.geometryModel) {
@@ -183,14 +189,19 @@ export class ViewTools extends ExchangeTools {
               );
             }
           }
-          if (args.fit) {
-            if (Number.isFinite(min[0])) {
-              const center = camera.target.clone().fromArray(min.map((v, i) => (v + max[i]) / 2));
-              const radius = Math.max(1e-6, Math.hypot(...max.map((v, i) => v - min[i])) / 2);
+          if (args.fit || args.place) {
+            if (args.place || Number.isFinite(min[0])) {
+              const center = camera.target.clone()
+                .fromArray(args.place ? args.place.at : min.map((v, i) => (v + max[i]) / 2));
+              const radius = args.place
+                ? args.place.half
+                : Math.max(1e-6, Math.hypot(...max.map((v, i) => v - min[i])) / 2);
               const halfV = camera.perspective.fov * Math.PI / 360;
               const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
               const limiting = Math.min(halfV, halfH);
-              const distance = limiting > 0 ? radius / Math.sin(limiting) * 1.4 : radius * 3;
+              // Bodies are framed as a sphere with some air; a place is measured in its own plane.
+              const distance = !(limiting > 0) ? radius * 3
+                : args.place ? radius / Math.tan(limiting) : radius / Math.sin(limiting) * 1.4;
               controls.target.copy(center);
               controls.targetEnd.copy(center);
               controls.focalOffset.set(0, 0, 0);
@@ -198,7 +209,7 @@ export class ViewTools extends ExchangeTools {
               controls.radius = controls.radiusEnd = distance;
               const width = camera.orthographic.right - camera.orthographic.left;
               const height = camera.orthographic.top - camera.orthographic.bottom;
-              const zoom = Math.min(width, height) / (radius * 2 * 1.4);
+              const zoom = Math.min(width, height) / (radius * 2 * (args.place ? 1 : 1.4));
               controls.zoom = controls.zoomEnd = zoom;
               camera.zoom = zoom;
               controls.setNeedsUpdate();
@@ -217,7 +228,13 @@ export class ViewTools extends ExchangeTools {
           };
         }`,
         [],
-        [{ from, fit, ids: ids ?? null, orientation: VIEW_ORIENTATIONS[name as Exclude<ViewName, "isometric">] ?? null }],
+        [{
+          from,
+          fit,
+          ids: ids ?? null,
+          place: place ? { at: toMeters(place.atMm), half: place.halfMm * MM } : null,
+          orientation: VIEW_ORIENTATIONS[name as Exclude<ViewName, "isometric">] ?? null,
+        }],
       );
       return { view: name, ...info };
     });

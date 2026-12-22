@@ -1,7 +1,8 @@
 /** Topology and the operations on Solids and Sheets: boolean, cut, faces, edges, patch, join. */
 
-import { withHint } from "./core.js";
+import { COMMAND_TIMEOUT_MS, withHint } from "./core.js";
 import { CurveEditTools } from "./curve-edit.js";
+import { chooseEdges, describeSteps, type EdgeProbe, insideBox, listed, withTangentRuns } from "./edges.js";
 import {
   BLEND_SHAPE_CODES,
   CONTINUITY_CODES,
@@ -9,19 +10,32 @@ import {
   FILL_SMOOTHNESS_CODES,
   FILL_TOPOLOGY_CODES,
 } from "./enums.js";
-import { MM } from "./math.js";
-import { FIND_VIEW, commandFunction } from "./snippets.js";
 import {
+  blendWarnings,
+  booleanWarnings,
+  checkWarnings,
+  goodBlend,
+  goodBoolean,
+  isKernelRefusal,
+  nextBlendStep,
+  nextBooleanStep,
+  type Trial,
+} from "./feedback.js";
+import { MM, toMeters } from "./math.js";
+import { CHECK_BODIES, FIND_VIEW, commandFunction, trialFunction } from "./snippets.js";
+import {
+  BodyCheck,
   BodyTopology,
   BooleanOperation,
   Cutter,
+  EdgeChoice,
   EdgeInfo,
   FilletConvexity,
   MutationResult,
   PatchOptions,
   PatchSource,
-  TopologyFilter,
   Vec3,
+  Warning,
 } from "./types.js";
 
 // Fill options shared by the patch factories; a field left undefined keeps the native default.
@@ -159,6 +173,44 @@ export const READ_TOPOLOGY = `function (args) {
   }
 
   if (args.include !== 'faces') {
+    const unit = (v) => { const n = Math.hypot(v.x, v.y, v.z) || 1; return [v.x / n, v.y / n, v.z / n]; };
+    // The sign of (n1 x n2) . tangent, in three places; which normal is which was settled in
+    // docs/edges-and-replies-spike.md. Tangent faces are told by the tolerance of
+    // measure_continuity (0.1 degree).
+    const convexityOf = (edge) => {
+      if (edge.IsLaminar()) return 'open';
+      const found = new Set();
+      for (const t of [0.15, 0.5, 0.85]) {
+        const { faceNormal1: a, faceNormal2: b } = edge.EvalFaceNormal(t);
+        if (!a || !b) continue;
+        const p = unit(a), q = unit(b), d = unit(edge.GetPointAndTangent(t).tangent);
+        const cross = [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]];
+        const angle = Math.atan2(Math.hypot(...cross), p[0] * q[0] + p[1] * q[1] + p[2] * q[2]);
+        if (angle <= Math.PI / 1800) found.add('smooth');
+        else found.add(cross[0] * d[0] + cross[1] * d[1] + cross[2] * d[2] > 0 ? 'convex' : 'concave');
+      }
+      return found.size === 1 ? [...found][0] : 'mixed';
+    };
+    // Distance from a point to an edge: samples, then every local minimum refined.
+    const distanceTo = (edge, point) => {
+      const at = (t) => {
+        const p = edge.GetPointAndTangent(t).position;
+        return Math.hypot(p.x - point[0], p.y - point[1], p.z - point[2]);
+      };
+      const steps = 32;
+      const samples = Array.from({ length: steps + 1 }, (_, i) => at(i / steps));
+      let best = Math.min(...samples);
+      samples.forEach((value, i) => {
+        if (value > (samples[i - 1] ?? Infinity) || value > (samples[i + 1] ?? Infinity)) return;
+        let low = Math.max(0, i - 1) / steps, high = Math.min(steps, i + 1) / steps;
+        for (let k = 0; k < 40; k += 1) {
+          const m1 = low + (high - low) / 3, m2 = high - (high - low) / 3;
+          if (at(m1) < at(m2)) high = m2; else low = m1;
+        }
+        best = Math.min(best, at((low + high) / 2));
+      });
+      return best;
+    };
     const edges = [];
     const modelEdges = item.model.GetEdges();
     for (let i = 0; i < modelEdges.Size(); i += 1) {
@@ -182,7 +234,11 @@ export const READ_TOPOLOGY = `function (args) {
         midMm: mm(edge.GetPointAndTangent(0.5).position),
         endMm: mm(edge.GetPointAndTangent(1).position),
         ...(radiusMm === undefined ? {} : { radiusMm }),
+        convexity: convexityOf(edge),
         faceIds: adjacent(edge.GetFaces(), faceIds),
+        startDir: unit(edge.GetPointAndTangent(0).tangent),
+        endDir: unit(edge.GetPointAndTangent(1).tangent),
+        ...(args.near ? { distanceMm: distanceTo(edge, args.near) * 1000 } : {}),
       });
     }
     result.edges = edges;
@@ -200,21 +256,25 @@ export const CONVEXITY_CODES: Record<FilletConvexity, number> = {
 export const PICK_FACES = `const view = typed(args.id, 'Solid', 'Sheet');
         factory.faces = pick(view.high.faces, args.faceIds, 'face');`;
 
-// Coordinates are reported rounded to a micron's thousandth; a point on the box wall is inside.
-const BOX_TOLERANCE_MM = 1e-6;
+/** Only the edges of a Solid / Sheet have these; a curve has segments. */
+const EDGE_ONLY = ["convexity", "minLengthMm", "nearMm", "run"] as const;
 
 /** Keep only what passes the filter; `matched` counts what is left of each list. */
-export function filterTopology(topology: BodyTopology, filter: TopologyFilter): BodyTopology {
+export function filterTopology(topology: BodyTopology, filter: EdgeChoice): BodyTopology {
+  const probes = topology.edges as EdgeProbe[] | undefined;
   const { boxMm, kinds } = filter;
-  if (!boxMm && !kinds) return topology;
-  const inside = (p: Vec3) =>
-    !boxMm ||
-    p.every((v, i) => v >= boxMm.min[i] - BOX_TOLERANCE_MM && v <= boxMm.max[i] + BOX_TOLERANCE_MM);
+  if (Object.values(filter).every((v) => v === undefined)) {
+    return probes ? { ...topology, edges: probes.map(listed) } : topology;
+  }
+  if (topology.type === "Wire" && EDGE_ONLY.some((key) => filter[key] !== undefined)) {
+    throw new Error("convexity, minLength, near and run choose edges of a Solid / Sheet; a curve takes box and kinds");
+  }
+  const inside = (p: Vec3) => !boxMm || insideBox(p, boxMm);
   const stretch = (e: Pick<EdgeInfo, "kind" | "startMm" | "midMm" | "endMm">) =>
     (!kinds || kinds.includes(e.kind)) && inside(e.startMm) && inside(e.midMm) && inside(e.endMm);
   const result: BodyTopology = { ...topology, matched: {} };
   if (topology.faces) result.faces = topology.faces.filter((f) => inside(f.centerMm));
-  if (topology.edges) result.edges = topology.edges.filter(stretch);
+  if (probes) result.edges = chooseEdges(probes, filter).edges.map(listed);
   if (topology.segments) result.segments = topology.segments.filter(stretch);
   if (topology.vertices) result.vertices = topology.vertices.filter((v) => inside(v.positionMm));
   if (topology.controlPoints) {
@@ -236,11 +296,38 @@ export class SolidTools extends CurveEditTools {
   topology(
     id: number,
     include: "faces" | "edges" | "all" = "all",
-    filter: TopologyFilter = {},
+    filter: EdgeChoice = {},
   ): Promise<BodyTopology> {
     return this.enqueue(async () =>
-      filterTopology(await this.call<BodyTopology>(READ_TOPOLOGY, [], [{ id, include }]), filter),
+      filterTopology(
+        await this.call<BodyTopology>(READ_TOPOLOGY, [], [{ id, include, near: filter.nearMm && toMeters(filter.nearMm) }]),
+        filter,
+      ),
     );
+  }
+
+  /** The kernel's check of the Solids and Sheets an operation made or changed, as warnings. */
+  private async checkChanged(result: MutationResult): Promise<Warning[]> {
+    const ids = [...result.created, ...result.changed]
+      .filter((b) => b.type === "Solid" || b.type === "Sheet")
+      .map((b) => b.id);
+    if (ids.length === 0) return [];
+    try {
+      return checkWarnings(await this.call<BodyCheck[]>(CHECK_BODIES, [], [{ ids }]));
+    } catch (err) {
+      // The geometry has changed already, so this is no failure of the operation.
+      return [{ code: "not_checked", bodyIds: ids, message: `The result was not checked: ${(err as Error).message}` }];
+    }
+  }
+
+  /** The native error with the next step under it; the error alone when no search is of use. */
+  private async withNextStep(error: Error, search: () => Promise<string>): Promise<Error> {
+    if (!isKernelRefusal(error.message)) return error;
+    try {
+      return new Error(`${error.message.trim()}\n${await search()}`);
+    } catch {
+      return error;
+    }
   }
 
   /** Boolean of `toolIds` against `targetIds`. Tools are consumed unless `keepTools`. */
@@ -258,17 +345,37 @@ export class SolidTools extends CurveEditTools {
         factory.tools = args.toolIds.map(find);
         factory.operationType = args.code;
         factory.keepTools = args.keepTools;`;
-    return this.mutate(
-      commandFunction("BooleanCommand", [], setup),
-      ["BooleanFactory"],
-      [{ targetIds, toolIds, code: BOOLEAN_CODES[operation], keepTools }],
-    );
+    const args = { targetIds, toolIds, code: BOOLEAN_CODES[operation], keepTools };
+    // The factory can shift its tools itself, so the bodies of the document stay where they are.
+    // Its vector has to be changed in place: a new one is ignored.
+    const attempt = async (shiftMm: Vec3) => {
+      const trial = await this.call<Trial>(
+        trialFunction(`${setup}
+        factory.move.set(...args.shift);`),
+        ["BooleanFactory"],
+        [{ ...args, shift: toMeters(shiftMm) }],
+      );
+      return goodBoolean(trial, operation, targetIds.length);
+    };
+    return this.mutate(commandFunction("BooleanCommand", [], setup, false, true), ["BooleanFactory"], [args], COMMAND_TIMEOUT_MS, {
+      finish: async (_before, result) => {
+        const warnings = [
+          ...(await this.checkChanged(result)),
+          ...booleanWarnings(operation, targetIds, toolIds, keepTools, result),
+        ];
+        if (warnings.length > 0) result.warnings = warnings;
+      },
+      refused: async (error) =>
+        error.message.includes("Operation has no effect")
+          ? new Error(`${error.message.trim()}\nNext: nothing was changed; the tools (${toolIds.join(", ")}) do not reach the targets - check their bounds.`)
+          : this.withNextStep(error, () => nextBooleanStep(attempt)),
+    });
   }
 
-  /** Round the given edges of one body with `radiusMm`. */
+  /** Round edges of one body, given by their ids or by a choice, with `radiusMm`. */
   filletEdges(
     id: number,
-    edgeIds: string[],
+    edges: string[] | EdgeChoice,
     radiusMm: number,
     options: { shape?: "round" | "conic" | "g2"; rho?: number } = {},
   ): Promise<MutationResult> {
@@ -281,24 +388,70 @@ export class SolidTools extends CurveEditTools {
     // Round is the native conic with rho 0.5 (a circular section); conic sets another rho.
     const shape = options.shape === "g2" ? BLEND_SHAPE_CODES.g2 : options.shape ? BLEND_SHAPE_CODES.conic : undefined;
     const rho = options.shape === "conic" ? options.rho ?? 0.5 : options.shape === "round" ? 0.5 : undefined;
-    return this.blendEdges(id, edgeIds, radiusMm * MM, { shape, rho });
+    return this.blendEdges(id, edges, "radius", radiusMm, { shape, rho });
   }
 
-  /** Bevel the given edges of one body by `distanceMm`. */
-  chamferEdges(id: number, edgeIds: string[], distanceMm: number, distance2Mm?: number): Promise<MutationResult> {
-    // Same native factory as fillet: a negative distance makes a chamfer. Two distances need
-    // lockDistances off; which face gets which follows the direction of each edge.
-    return this.blendEdges(id, edgeIds, -distanceMm * MM, {
-      distance2: distance2Mm === undefined ? undefined : -distance2Mm * MM,
-    });
-  }
-
-  private blendEdges(
+  /** Bevel edges of one body, given by their ids or by a choice, by `distanceMm`. */
+  chamferEdges(
     id: number,
-    edgeIds: string[],
-    distance: number,
-    options: { shape?: number; rho?: number; distance2?: number } = {},
+    edges: string[] | EdgeChoice,
+    distanceMm: number,
+    distance2Mm?: number,
   ): Promise<MutationResult> {
+    return this.blendEdges(id, edges, "distance", distanceMm, { distance2Mm });
+  }
+
+  /** Every edge of a body with what a choice needs. A curve is refused. */
+  private async edgeProbes(id: number, nearMm?: Vec3): Promise<EdgeProbe[]> {
+    const topology = await this.call<BodyTopology>(READ_TOPOLOGY, [], [
+      { id, include: "edges", near: nearMm && toMeters(nearMm) },
+    ]);
+    if (!topology.edges) {
+      throw new Error(`Body ${id} is a curve: its corners are chosen with vertexIds, not with edges or edgeIds`);
+    }
+    return topology.edges as EdgeProbe[];
+  }
+
+  private async blendEdges(
+    id: number,
+    edges: string[] | EdgeChoice,
+    what: "radius" | "distance",
+    sizeMm: number,
+    options: { shape?: number; rho?: number; distance2Mm?: number } = {},
+  ): Promise<MutationResult> {
+    const byId = Array.isArray(edges);
+    const all = await this.enqueue(() => this.edgeProbes(id, byId ? undefined : edges.nearMm));
+    let edgeIds: string[];
+    let leftOut = 0;
+    if (byId) {
+      edgeIds = edges;
+    } else {
+      const choice = chooseEdges(all, edges);
+      // Smooth and open edges have no corner to round or bevel.
+      const sharp = choice.edges.filter((e) => e.convexity !== "smooth" && e.convexity !== "open");
+      leftOut = choice.edges.length - sharp.length;
+      if (sharp.length === 0) {
+        const why = leftOut > 0 ? `; ${leftOut} smooth or open, which cannot be treated` : "";
+        throw new Error(`The choice leaves no edge to treat on body ${id}. ${describeSteps(all.length, choice.steps)}${why}.`);
+      }
+      edgeIds = sharp.map((e) => e.id);
+    }
+    // Plasticity itself goes on along tangent edges, so those count as treated too.
+    const treated = withTangentRuns(all, all.filter((e) => edgeIds.includes(e.id)));
+    const allConvex = treated.length > 0 && treated.every((e) => e.convexity === "convex");
+    const distinct = new Set(edgeIds).size;
+
+    // Same native factory for both: a negative distance makes a chamfer. Two distances need
+    // lockDistances off; which face gets which follows the direction of each edge.
+    const sign = what === "radius" ? 1 : -1;
+    const argsFor = (size: number, ids: string[]) => ({
+      id,
+      edgeIds: ids,
+      distance: sign * size * MM,
+      shape: options.shape,
+      rho: options.rho,
+      distance2: options.distance2Mm === undefined ? undefined : (sign * options.distance2Mm * MM * size) / sizeMm,
+    });
     const setup = `
         const view = find(args.id);
         factory.shell = view;
@@ -311,11 +464,38 @@ export class SolidTools extends CurveEditTools {
           factory.distance1 = args.distance;
           factory.distance2 = args.distance2;
         }`;
-    return this.mutate(
-      commandFunction("FilletShellCommand", [], setup),
+    const result = await this.mutate(
+      commandFunction("FilletShellCommand", [], setup, false, true),
       ["FilletShellFactory"],
-      [{ id, edgeIds, distance, ...options }],
+      [argsFor(sizeMm, edgeIds)],
+      COMMAND_TIMEOUT_MS,
+      {
+        finish: async (before, done) => {
+          const warnings = [
+            ...(await this.checkChanged(done)),
+            ...blendWarnings(id, distinct, allConvex, before, done),
+          ];
+          if (warnings.length > 0) done.warnings = warnings;
+        },
+        refused: (error, before) =>
+          this.withNextStep(error, async () => {
+            const body = before.bodies.find((b) => b.id === id)!;
+            const step = await nextBlendStep(what, sizeMm, [...new Set(edgeIds)], async (size, ids) =>
+              goodBlend(
+                await this.call<Trial>(trialFunction(setup), ["FilletShellFactory"], [argsFor(size, ids)]),
+                body,
+                ids.length,
+              ),
+            );
+            return options.distance2Mm === undefined ? step : `${step} distance2 was tried in the same proportion to distance.`;
+          }),
+      },
     );
+    if (!byId) {
+      result.treatedEdgeIds = edgeIds;
+      if (leftOut > 0) result.leftOutEdges = leftOut;
+    }
+    return result;
   }
 
   /**

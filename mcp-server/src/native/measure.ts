@@ -3,7 +3,7 @@
 import { COMMAND_TIMEOUT_MS } from "./core.js";
 import { InstanceTools } from "./instances.js";
 import { MM, toMeters } from "./math.js";
-import { BUSY_GUARD, FIND_TYPED, FIND_VIEW, PICK_TOPOLOGY, READ_STATE, STUCK_CHECK } from "./snippets.js";
+import { BUSY_GUARD, CHECK_BODIES, FIND_TYPED, FIND_VIEW, PICK_TOPOLOGY, READ_STATE, STUCK_CHECK } from "./snippets.js";
 import {
   BodyCheck,
   BoundaryEdges,
@@ -139,21 +139,7 @@ const measuring = (commandName: string, prepare: string, build: string): string 
 export class MeasureTools extends InstanceTools {
   /** Plasticity's Check: the kernel's fault codes for each body; none means the body is valid. */
   checkBodies(ids: number[]): Promise<BodyCheck[]> {
-    return this.enqueue(() =>
-      this.call<BodyCheck[]>(
-        `function (args) {
-          ${FIND_VIEW}
-          return args.ids.map((id) => {
-            const item = findItem(id);
-            if (typeof item.model?.Check !== 'function') throw new Error('Body ' + id + ' cannot be checked');
-            const codes = Array.from(item.model.Check(), Number);
-            return { id, type: item.view.constructor.name, valid: codes.length === 0, faultCodes: codes };
-          });
-        }`,
-        [],
-        [{ ids }],
-      ),
-    );
+    return this.enqueue(() => this.call<BodyCheck[]>(CHECK_BODIES, [], [{ ids }]));
   }
 
   /**

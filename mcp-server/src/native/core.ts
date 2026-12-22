@@ -48,6 +48,16 @@ export function boundsCentre(state: NativeState, ids: number[]): Vec3 {
   return [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
 }
 
+/**
+ * What may follow a mutation inside the same queue entry, so that no other call comes between.
+ * `finish` may add to the result; `refused` turns the error of a command that failed into the
+ * one the client sees. Both get the state read just before the command.
+ */
+export interface MutationHooks {
+  finish?: (before: NativeState, result: MutationResult) => Promise<void>;
+  refused?: (error: Error, before: NativeState) => Promise<Error>;
+}
+
 export class NativeCore {
   protected client: CdpClient | null = null;
 
@@ -292,12 +302,17 @@ export class NativeCore {
     bindingNames: string[] = [],
     values: unknown[] | ((before: NativeState) => unknown[]) = [],
     timeoutMs = COMMAND_TIMEOUT_MS,
+    hooks: MutationHooks = {},
   ): Promise<MutationResult> {
     return this.enqueue(async () => {
       await this.waitForBackup();
       const before = await this.call<NativeState>(READ_STATE);
       const callValues = typeof values === "function" ? values(before) : values;
-      await this.call(functionDeclaration, bindingNames, callValues, timeoutMs);
+      try {
+        await this.call(functionDeclaration, bindingNames, callValues, timeoutMs);
+      } catch (err) {
+        throw hooks.refused ? await hooks.refused(err as Error, before) : err;
+      }
       const after = await this.call<NativeState>(READ_STATE);
       const beforeById = new Map(before.bodies.map((b) => [b.id, b]));
       const afterIds = new Set(after.bodies.map((b) => b.id));
@@ -308,7 +323,7 @@ export class NativeCore {
           (fingerprint(previous) !== fingerprint(b) || before.versions[b.id] !== after.versions[b.id]);
       });
       await this.markApproximateBounds([...created, ...changed]);
-      return {
+      const result: MutationResult = {
         created,
         changed,
         removedIds: before.bodies.filter((b) => !afterIds.has(b.id)).map((b) => b.id),
@@ -316,6 +331,8 @@ export class NativeCore {
         undoDepth: after.undoDepth,
         redoDepth: after.redoDepth,
       };
+      await hooks.finish?.(before, result);
+      return result;
     });
   }
 

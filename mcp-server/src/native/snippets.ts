@@ -46,7 +46,7 @@ export const READ_STATE = `function () {
 export const BUSY_GUARD = `if (this.executor.isBusy) throw new Error('Plasticity is busy with another command');`;
 
 // After a failure inside Plasticity's own undo / redo the editor can stop running commands
-// without reporting anything. Each command wrapper sets \`ran\` when its body starts.
+// without reporting anything. Each command wrapper sets `ran` when its body starts.
 export const STUCK_CHECK = `if (!ran) throw new Error('Plasticity did not run the command: its editor is stuck. Restart Plasticity through native_launch.');`;
 
 export const FIND_VIEW = `const findItem = (id) => {
@@ -56,6 +56,17 @@ export const FIND_VIEW = `const findItem = (id) => {
     throw new Error('Unknown body id: ' + id);
   };
   const find = (id) => findItem(id).view;`;
+
+// Runs with `this` = editor. The kernel's fault codes for each body; none means it is valid.
+export const CHECK_BODIES = `function (args) {
+  ${FIND_VIEW}
+  return args.ids.map((id) => {
+    const item = findItem(id);
+    if (typeof item.model?.Check !== 'function') throw new Error('Body ' + id + ' cannot be checked');
+    const codes = Array.from(item.model.Check(), Number);
+    return { id, type: item.view.constructor.name, valid: codes.length === 0, faultCodes: codes };
+  });
+}`;
 
 // Like `find`, but refuses a body of the wrong kind: typed(id, 'Solid', 'Sheet').
 export const FIND_TYPED = `const typed = (id, ...types) => {
@@ -156,12 +167,14 @@ export const PICK_REGIONS = `const pickRegions = (ids) => {
  *
  * `commandName` is looked up in `editor.commands`; with `commandBinding` the command class is
  * instead passed as the second binding (for commands that only exist in the module closure).
+ * With `keepSelection` a refusal gives back the selection, which Plasticity clears.
  */
 export function commandFunction(
   commandName: string,
   extraParams: string[],
   setup: string,
   commandBinding = false,
+  keepSelection = false,
 ): string {
   const params = ["Factory", ...(commandBinding ? ["Command"] : []), ...extraParams, "args"];
   const commandClass = commandBinding ? "Command" : `this.commands.${commandName}`;
@@ -193,8 +206,49 @@ export function commandFunction(
         throw error;
       }
     };
+    ${keepSelection ? "const selection = this.selection.selected.saveToMemento();" : ""}
     await this.exec(command);
+    ${keepSelection ? "if (failure) this.selection.selected.restoreFromMemento(selection);" : ""}
     if (failure) throw failure;
         ${STUCK_CHECK}
+  }`;
+}
+
+/**
+ * Wraps a factory setup snippet into a trial: the factory builds its preview, the preview is
+ * checked and thrown away. It resolves to `{ passed, error?, bodies }`.
+ *
+ * Only `update()` followed by `cancel()` leaves no trace. `calculate()` alone changes the
+ * body of the document in place, outside the history (docs/edges-and-replies-spike.md).
+ */
+export function trialFunction(setup: string): string {
+  return `async function (Factory, args) {
+    ${BUSY_GUARD}
+    ${FIND_VIEW}
+    ${FIND_TYPED}
+    ${PICK_TOPOLOGY}
+    const mm = (v) => [v.x, v.y, v.z].map((n) => Math.round(n * 1e9) / 1e6 + 0);
+    const factory = new Factory(this);
+    try {
+      ${setup}
+      await factory.update();
+      const state = factory.state?.state;
+      if (state?.tag !== 'updated' || !state.cache) {
+        return { passed: false, error: String(state?.error?.message ?? 'no result'), bodies: [] };
+      }
+      const bodies = [].concat(state.cache.geometries).map((model) => {
+        const box = model.FindBox();
+        return {
+          faultCodes: Array.from(model.Check(), Number),
+          faceCount: model.GetFaces().Size(),
+          boundsMm: { min: mm(box.min), max: mm(box.max) },
+        };
+      });
+      return { passed: bodies.length > 0, bodies };
+    } catch (error) {
+      return { passed: false, error: String(error?.message ?? error), bodies: [] };
+    } finally {
+      await factory.cancel();
+    }
   }`;
 }
