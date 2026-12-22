@@ -2,7 +2,7 @@
 name: plasticity-mcp
 description: Model real CAD geometry in a running Plasticity window through the Plasticity MCP server (tools mcp__plasticity__*: native_connect, create_*, extrude_profile, boolean, fillet, chamfer, cut, get_body_topology, …). Use whenever the user asks to build, edit, measure or export a part or a model in Plasticity, to model something from a drawing or a description, or mentions Plasticity MCP.
 metadata:
-  version: "1.5.0"
+  version: "1.5.1"
   author: ozymandi
 ---
 
@@ -108,6 +108,14 @@ step of detailing.
    - **Engraved text gets a chamfer on its rim** (about 0.05-0.1 mm; the user's rule). Letters
      from `create_text` can hold a tiny segment that makes the whole call fail: find it in
      the edge list and leave it out of the chain.
+   - **The openings of every letter are counted** (learned on a cordless phone: the holes of
+     `4`, `R`, `A`, `P` and others came out filled, and the user found it). The strokes of the
+     built-in font lap over one another, so `list_regions` cuts such a letter into several
+     pieces that all say `holes: 0`, the opening among them; only some letters (`0`, `B`) come
+     whole. Take the openings by the letter: one in `0 4 6 9 # A D O P Q R`, two in `8 B`
+     (small letters were not tried). They are the largest pieces that do not reach the letter's
+     own extent; extrude the rest. Then count on the finished solid: the closed outlines of its
+     front face, less one. `check_bodies` calls a filled letter valid.
    - **Inscriptions and decals** (markings, scales, numbers, labels). On a
      flat face: text, letter regions extruded, `boolean` difference. On a cylinder:
      `unwrap_faces` of the wall (do it while the body is still simple) gives a flat Sheet
@@ -234,6 +242,14 @@ How to keep to it:
   knuckle that was never united stood beside it through a whole showing).
 - Screenshots from the same sides as the reference were compared with it; the differences
   are corrected or named.
+- **The reference was walked through as a list, not by eye**: every key, sign, letter, hole,
+  slot and seam seen in it is either in the model or named as left out - an empty key counts as
+  a question. Write the list from the reference, before looking at the model. Valid geometry
+  says nothing about a missing part: on a cordless phone two blank keys and the earpiece slot
+  were found by the user, with every body valid.
+- **Signs and parts that go in pairs are level, by number**: the middles of their bounds, taken
+  over all the pieces of a sign, agree with each other and with what stands between them. Where
+  the reference shows them uneven, ask or name it.
 - What is estimated or left out is in the report, not left for the user to find.
 
 ## Pitfalls (field-tested)
